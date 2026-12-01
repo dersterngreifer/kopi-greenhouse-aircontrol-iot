@@ -34,7 +34,7 @@ This device serves as the **environmental data collection node**, sending sensor
 
 ## System Architecture
 
-```
+```text
 ┌────────────────────────────────────────────────────┐
 │            Coffee Greenhouse Environment            │
 │                                                    │
@@ -95,47 +95,53 @@ This device serves as the **environmental data collection node**, sending sensor
 The firmware follows this execution flow:
 
 ### 1. Boot & Initialization (`setup()`)
+
 - Serial monitor is initialized at `115200` baud rate.
 - DHT21 sensor is started.
 - All GPIO pins are configured (OUTPUT/INPUT).
+- **Internal LED** (`LED_BUILTIN`, active-low) turns ON during boot.
 - **Red LED** is turned ON to indicate startup.
-- Device attempts to connect to the configured Wi-Fi network (SSID & password).
+- Device attempts to connect to the configured Wi-Fi network (with a 20s timeout so boot does not hang indefinitely).
 - While connecting, the **Blue LED blinks** to signal a pending connection attempt.
 - Upon successful connection, **Blue LED stays ON** and the IP address is printed to the Serial monitor.
-- **Internal LED turns OFF** to confirm boot is complete.
+- **Internal LED turns OFF** (`HIGH`) to confirm boot is complete.
 
 ### 2. Main Loop (`loop()`)
+
 The following steps are executed repeatedly:
 
-```
+```text
 ┌──────────────────────────────────────────────────────┐
 │                   MAIN LOOP                          │
 │                                                      │
-│  1. Read DHT21 sensor (temperature + humidity)       │
-│  2. Wait 2 seconds                                   │
-│  3. Update LED states                                │
+│  1. Check Wi-Fi & auto-reconnect if disconnected     │
+│  2. Read DHT21 sensor (temperature + humidity)       │
+│  3. Wait 2 seconds                                   │
 │  4. Show sensor error (if DHT21 read failed)         │
 │  5. If DHT21 OK → Check 60s interval timer           │
 │       └── If 60s elapsed:                            │
-│             ├── POST temperature → server            │
-│             ├── Flash Green LED (ACK)                │
-│             ├── POST humidity → server               │
-│             └── Flash Green LED (ACK)                │
+│             ├── HTTPS POST temperature (X-API-Key)   │
+│             ├── Flash Green LED if HTTP 2xx (else Red)│
+│             ├── HTTPS POST humidity (X-API-Key)      │
+│             └── Flash Green LED if HTTP 2xx (else Red)│
 └──────────────────────────────────────────────────────┘
 ```
 
 ### 3. Sensor Reading (`readDHT21()`)
+
 - Calls `dht.readHumidity()` and `dht.readTemperature()`.
 - Validates data — if NaN is returned, sets `DHTCondition = false` and prints an error to the serial monitor.
 - On success, sets `DHTCondition = true` and prints the values.
 
 ### 4. Data Transmission (`sendDataHandle()`)
+
+- Verifies Wi-Fi is connected before sending.
 - Constructs a URL-encoded POST body: `id_alat=<device_id>&nilai=<sensor_value>`.
-- Opens an HTTP connection to the target URL.
-- Posts the data using `HTTPClient`.
-- Prints the response payload to the Serial monitor.
+- Opens a TLS/HTTPS connection via `BearSSL::WiFiClientSecure` and sends `X-API-Key` header.
+- Checks the HTTP response code (`2xx`) and prints the response payload to the Serial monitor.
 
 ### 5. Interval Timer
+
 - Uses `millis()` with a non-blocking interval check (`60000 ms = 1 minute`).
 - Ensures data is sent once per minute without blocking other operations.
 
@@ -149,7 +155,8 @@ The following steps are executed repeatedly:
 | 🔵 Blue | Blinking | Connecting to Wi-Fi |
 | 🔵 Blue | ON (Solid) | Successfully connected to Wi-Fi |
 | 🔵 Blue + 🔴 Red | Both Blinking (4x) | DHT21 sensor read failure |
-| 🟢 Green | Flashing briefly | Data successfully sent to server |
+| 🟢 Green | Flashing briefly | Data successfully sent to server (`HTTP 2xx`) |
+| 🔴 Red | Blinking (2x) | HTTP POST failed or Wi-Fi disconnected |
 
 ---
 
@@ -166,7 +173,7 @@ Data is sent via **HTTP POST** to the remote server endpoints below.
 
 ### POST Body Format
 
-```
+```text
 id_alat=1&nilai=27.50
 ```
 
@@ -179,16 +186,24 @@ id_alat=1&nilai=27.50
 
 ## Project Structure
 
-```
+```text
 kopi-greenhouse-aircontrol-iot/
 ├── src/
-│   └── main.cpp          # Main firmware source code
+│   └── main.cpp               # Main firmware source code
 ├── include/
-│   └── README            # PlatformIO include directory info
+│   ├── README                 # PlatformIO include directory info
+│   └── secrets.example.h      # Template for Wi-Fi, API key & endpoint config
+├── public/
+│   ├── config.example.php     # Template for DB & API key config
+│   ├── config.php             # Config loader & DB connection helper
+│   ├── ingest.php             # Shared POST validation & MySQL insert helper
+│   ├── temperature_data.php   # Temperature ingestion endpoint
+│   ├── humidity_data.php      # Humidity ingestion endpoint
+│   └── amonia_data.php        # Ammonia ingestion endpoint (reserved)
 ├── lib/
-│   └── README            # PlatformIO private libraries info
-├── test/                 # PlatformIO test directory
-├── platformio.ini        # PlatformIO project configuration
+│   └── README                 # PlatformIO private libraries info
+├── test/                      # PlatformIO test directory
+├── platformio.ini             # PlatformIO project configuration
 ├── .gitignore
 └── README.md
 ```
@@ -219,6 +234,7 @@ kopi-greenhouse-aircontrol-iot/
 ### Steps
 
 1. **Clone the repository:**
+
    ```bash
    git clone https://github.com/agungkurniawanid/kopi-greenhouse-aircontrol-iot.git
    cd kopi-greenhouse-aircontrol-iot
@@ -231,12 +247,15 @@ kopi-greenhouse-aircontrol-iot/
 3. **Configure your Wi-Fi and server (see [Configuration](#configuration)).**
 
 4. **Build & Upload:**
+
    ```bash
    pio run --target upload
    ```
+
    Or use the PlatformIO toolbar buttons (✓ Build → → Upload).
 
 5. **Monitor serial output:**
+
    ```bash
    pio device monitor --baud 115200
    ```
@@ -245,24 +264,25 @@ kopi-greenhouse-aircontrol-iot/
 
 ## Configuration
 
-Before uploading, edit the following constants in `src/main.cpp`:
+Before uploading firmware, copy `include/secrets.example.h` to `include/secrets.h` (gitignored) and update your values:
 
 ```cpp
-// Wi-Fi credentials
-const char *ssid     = "YOUR_WIFI_SSID";
-const char *password = "YOUR_WIFI_PASSWORD";
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
-// Device identifier (unique per device)
-const int id_device  = 1;
+#define DEVICE_ID 1
+#define API_KEY "CHANGE_ME_API_KEY"
 
-// Server endpoints (update if your backend URL changes)
-const char URL_temperature[] = "https://your-server.com/public/temperature_data.php";
-const char URL_humidity[]    = "https://your-server.com/public/humidity_data.php";
+#define URL_TEMPERATURE "https://your-server.com/public/temperature_data.php"
+#define URL_HUMIDITY "https://your-server.com/public/humidity_data.php"
 ```
 
-> ⚠️ **Note:** The upload port is set to `COM3` in `platformio.ini`. Change it to match your actual port:
+For the PHP backend, copy `public/config.example.php` to `public/config.local.php` (gitignored) or set environment variables (`DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, `DB_PORT`, `API_KEY`) with the matching `API_KEY`.
+
+> ⚠️ **Note:** `upload_port` in `platformio.ini` is commented out so PlatformIO auto-detects the USB port. Uncomment and set it manually if needed:
+>
 > ```ini
-> upload_port = COM3   ; Change to your actual COM port (e.g., COM5, /dev/ttyUSB0)
+> ; upload_port = COM3   ; Change to your actual COM port (e.g., COM5, /dev/ttyUSB0)
 > ```
 
 ---
@@ -271,7 +291,7 @@ const char URL_humidity[]    = "https://your-server.com/public/humidity_data.php
 
 Typical output when running normally:
 
-```
+```text
 Start Program
 Connecting to : SSID13
 ....
@@ -297,9 +317,9 @@ This project is developed by **Inovokasi 2024** and is part of the **IQACS Kopi 
 
 ---
 
----
+<!-- cspell:disable -->
 
-# 🌿 Kopi Greenhouse Aircontrol — Firmware IoT
+## 🌿 Kopi Greenhouse Aircontrol — Firmware IoT
 
 > **Firmware IoT untuk NodeMCU (ESP8266) yang secara berkala memantau suhu dan kelembaban di dalam greenhouse tanaman kopi serta mengirimkan data sensor ke server web secara otomatis melalui HTTP POST.**
 
@@ -334,7 +354,7 @@ Perangkat ini berfungsi sebagai **node pengumpul data lingkungan**, mengirimkan 
 
 ## Arsitektur Sistem
 
-```
+```text
 ┌────────────────────────────────────────────────────┐
 │            Lingkungan Greenhouse Kopi               │
 │                                                    │
@@ -395,47 +415,53 @@ Perangkat ini berfungsi sebagai **node pengumpul data lingkungan**, mengirimkan 
 Firmware mengikuti alur eksekusi berikut:
 
 ### 1. Boot & Inisialisasi (`setup()`)
+
 - Serial monitor diinisialisasi pada baud rate `115200`.
 - Sensor DHT21 diaktifkan.
 - Semua pin GPIO dikonfigurasi (OUTPUT/INPUT).
+- **LED Internal** (`LED_BUILTIN`, active-low) menyala selama proses boot.
 - **LED Merah** dinyalakan sebagai tanda startup.
-- Perangkat mencoba terhubung ke jaringan Wi-Fi yang dikonfigurasi (SSID & password).
+- Perangkat mencoba terhubung ke jaringan Wi-Fi yang dikonfigurasi (dengan timeout 20 detik agar boot tidak macet permanen).
 - Selama proses koneksi, **LED Biru berkedip** sebagai tanda upaya koneksi.
 - Jika berhasil terhubung, **LED Biru menyala solid** dan IP address ditampilkan di Serial monitor.
-- **LED Internal mati** sebagai tanda boot selesai.
+- **LED Internal mati** (`HIGH`) sebagai tanda boot selesai.
 
 ### 2. Loop Utama (`loop()`)
+
 Langkah-langkah berikut dijalankan berulang:
 
-```
+```text
 ┌──────────────────────────────────────────────────────┐
 │                   LOOP UTAMA                         │
 │                                                      │
-│  1. Baca sensor DHT21 (suhu + kelembaban)            │
-│  2. Tunggu 2 detik                                   │
-│  3. Perbarui status LED                              │
+│  1. Cek Wi-Fi & auto-reconnect jika terputus         │
+│  2. Baca sensor DHT21 (suhu + kelembaban)            │
+│  3. Tunggu 2 detik                                   │
 │  4. Tampilkan error sensor (jika DHT21 gagal baca)   │
 │  5. Jika DHT21 OK → Cek timer interval 60 detik      │
 │       └── Jika 60 detik berlalu:                     │
-│             ├── POST suhu → server                   │
-│             ├── Kilat LED Hijau (konfirmasi)          │
-│             ├── POST kelembaban → server             │
-│             └── Kilat LED Hijau (konfirmasi)          │
+│             ├── HTTPS POST suhu (header X-API-Key)   │
+│             ├── Kilat LED Hijau jika 2xx (else Merah)│
+│             ├── HTTPS POST kelembaban (X-API-Key)    │
+│             └── Kilat LED Hijau jika 2xx (else Merah)│
 └──────────────────────────────────────────────────────┘
 ```
 
 ### 3. Pembacaan Sensor (`readDHT21()`)
+
 - Memanggil `dht.readHumidity()` dan `dht.readTemperature()`.
 - Memvalidasi data — jika NaN dikembalikan, mengatur `DHTCondition = false` dan mencetak error ke serial monitor.
 - Jika berhasil, mengatur `DHTCondition = true` dan mencetak nilainya.
 
 ### 4. Transmisi Data (`sendDataHandle()`)
+
+- Memastikan Wi-Fi terhubung sebelum mengirim data.
 - Membuat body POST berformat URL-encoded: `id_alat=<device_id>&nilai=<nilai_sensor>`.
-- Membuka koneksi HTTP ke URL target.
-- Mengirim data menggunakan `HTTPClient`.
-- Mencetak payload respons ke Serial monitor.
+- Membuka koneksi TLS/HTTPS via `BearSSL::WiFiClientSecure` dan menyertakan header `X-API-Key`.
+- Memvalidasi kode status HTTP (`2xx`) dan mencetak payload respons ke Serial monitor.
 
 ### 5. Timer Interval
+
 - Menggunakan `millis()` dengan pengecekan interval non-blocking (`60000 ms = 1 menit`).
 - Memastikan data dikirim sekali per menit tanpa memblokir operasi lainnya.
 
@@ -449,7 +475,8 @@ Langkah-langkah berikut dijalankan berulang:
 | 🔵 Biru | Berkedip | Sedang menghubungkan ke Wi-Fi |
 | 🔵 Biru | ON (Solid) | Berhasil terhubung ke Wi-Fi |
 | 🔵 Biru + 🔴 Merah | Keduanya Berkedip (4x) | Sensor DHT21 gagal membaca |
-| 🟢 Hijau | Kilat singkat | Data berhasil terkirim ke server |
+| 🟢 Hijau | Kilat singkat | Data berhasil terkirim ke server (`HTTP 2xx`) |
+| 🔴 Merah | Berkedip (2x) | Pengiriman HTTP POST gagal atau Wi-Fi terputus |
 
 ---
 
@@ -466,7 +493,7 @@ Data dikirim melalui **HTTP POST** ke endpoint server jarak jauh berikut:
 
 ### Format Body POST
 
-```
+```text
 id_alat=1&nilai=27.50
 ```
 
@@ -479,16 +506,24 @@ id_alat=1&nilai=27.50
 
 ## Struktur Project
 
-```
+```text
 kopi-greenhouse-aircontrol-iot/
 ├── src/
-│   └── main.cpp          # Kode sumber firmware utama
+│   └── main.cpp               # Kode sumber firmware utama
 ├── include/
-│   └── README            # Info direktori include PlatformIO
+│   ├── README                 # Info direktori include PlatformIO
+│   └── secrets.example.h      # Template konfigurasi Wi-Fi, API key & endpoint
+├── public/
+│   ├── config.example.php     # Template konfigurasi DB & API key
+│   ├── config.php             # Loader konfigurasi & koneksi DB
+│   ├── ingest.php             # Helper bersama validasi POST & insert MySQL
+│   ├── temperature_data.php   # Endpoint ingest suhu
+│   ├── humidity_data.php      # Endpoint ingest kelembaban
+│   └── amonia_data.php        # Endpoint ingest amonia (cadangan)
 ├── lib/
-│   └── README            # Info library privat PlatformIO
-├── test/                 # Direktori pengujian PlatformIO
-├── platformio.ini        # Konfigurasi project PlatformIO
+│   └── README                 # Info library privat PlatformIO
+├── test/                      # Direktori pengujian PlatformIO
+├── platformio.ini             # Konfigurasi project PlatformIO
 ├── .gitignore
 └── README.md
 ```
@@ -519,6 +554,7 @@ kopi-greenhouse-aircontrol-iot/
 ### Langkah-langkah
 
 1. **Clone repository:**
+
    ```bash
    git clone https://github.com/agungkurniawanid/kopi-greenhouse-aircontrol-iot.git
    cd kopi-greenhouse-aircontrol-iot
@@ -531,12 +567,15 @@ kopi-greenhouse-aircontrol-iot/
 3. **Sesuaikan konfigurasi Wi-Fi dan server (lihat [Konfigurasi](#konfigurasi)).**
 
 4. **Build & Upload:**
+
    ```bash
    pio run --target upload
    ```
+
    Atau gunakan tombol toolbar PlatformIO (✓ Build → → Upload).
 
 5. **Monitor output serial:**
+
    ```bash
    pio device monitor --baud 115200
    ```
@@ -545,24 +584,25 @@ kopi-greenhouse-aircontrol-iot/
 
 ## Konfigurasi
 
-Sebelum upload, edit konstanta berikut di `src/main.cpp`:
+Sebelum upload firmware, salin `include/secrets.example.h` menjadi `include/secrets.h` (di-ignore Git) lalu sesuaikan nilainya:
 
 ```cpp
-// Kredensial Wi-Fi
-const char *ssid     = "NAMA_WIFI_ANDA";
-const char *password = "PASSWORD_WIFI_ANDA";
+#define WIFI_SSID "NAMA_WIFI_ANDA"
+#define WIFI_PASSWORD "PASSWORD_WIFI_ANDA"
 
-// Identifikasi perangkat (unik per perangkat)
-const int id_device  = 1;
+#define DEVICE_ID 1
+#define API_KEY "CHANGE_ME_API_KEY"
 
-// Endpoint server (perbarui jika URL backend berubah)
-const char URL_temperature[] = "https://server-anda.com/public/temperature_data.php";
-const char URL_humidity[]    = "https://server-anda.com/public/humidity_data.php";
+#define URL_TEMPERATURE "https://server-anda.com/public/temperature_data.php"
+#define URL_HUMIDITY "https://server-anda.com/public/humidity_data.php"
 ```
 
-> ⚠️ **Catatan:** Port upload diatur ke `COM3` di `platformio.ini`. Ubah sesuai port Anda yang sebenarnya:
+Untuk backend PHP, salin `public/config.example.php` menjadi `public/config.local.php` (di-ignore Git) atau atur environment variable (`DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, `DB_PORT`, `API_KEY`) dengan `API_KEY` yang sama.
+
+> ⚠️ **Catatan:** `upload_port` di `platformio.ini` dikomentari agar PlatformIO mendeteksi port USB secara otomatis. Aktifkan secara manual jika diperlukan:
+>
 > ```ini
-> upload_port = COM3   ; Ubah ke port COM Anda (misal: COM5, /dev/ttyUSB0)
+> ; upload_port = COM3   ; Ubah ke port COM Anda (misal: COM5, /dev/ttyUSB0)
 > ```
 
 ---
@@ -571,7 +611,7 @@ const char URL_humidity[]    = "https://server-anda.com/public/humidity_data.php
 
 Output tipikal saat berjalan normal:
 
-```
+```text
 Start Program
 Connecting to : SSID13
 ....
@@ -591,4 +631,7 @@ id_alat=1&nilai=85.30
 
 ---
 
-**Dikembangkan oleh Inovokasi 2024 · Bagian dari sistem riset IQACS Kopi Nursery**
+Dikembangkan oleh **Inovokasi 2024** · Bagian dari sistem riset **IQACS Kopi Nursery**
+
+<!-- cspell:enable -->
+

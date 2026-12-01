@@ -1,19 +1,7 @@
 <?php
 
-require __DIR__ . '/config.php';
+declare(strict_types=1);
 
-$deviceId = $_POST['id_alat'] ?? null;
-$value = $_POST['nilai'] ?? null;
-$date = date('Y-m-d H:i:s');
+require_once __DIR__ . '/ingest.php';
 
-if (!$deviceId || !$value)
-    die("Invalid parameters");
-
-$stmt = $conn->prepare("INSERT INTO amonia (id_alat, nilai_amonia, created_at) VALUES (?, ?, ?)");
-$stmt->bind_param("ids", $deviceId, $value, $date);
-
-if (!$stmt->execute())
-    die("Error sql: <br>" . mysqli_error($conn));
-
-echo "New record created successfully";
-$conn->close();
+handleSensorIngest('amonia');
