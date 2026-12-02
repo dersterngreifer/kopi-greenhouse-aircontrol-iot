@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Ensure GitHub Linguist detects this repository as C++
+*.h linguist-language=C++
+*.php linguist-detectable=false
