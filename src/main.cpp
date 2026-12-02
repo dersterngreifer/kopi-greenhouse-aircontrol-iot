@@ -192,6 +192,19 @@ bool sendDataHandle(int deviceId, float sensorValue, const char *URL)
   return success;
 }
 
+// Sends a single sensor reading and flashes the status LED based on the HTTP outcome.
+void sendAndIndicate(int deviceId, float sensorValue, const char *url)
+{
+  if (sendDataHandle(deviceId, sensorValue, url))
+  {
+    blinkLed(PIN_LED_GREEN, 1, 200);
+  }
+  else
+  {
+    blinkLed(PIN_LED_RED, 2, 150);
+  }
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -246,23 +259,8 @@ void loop()
     {
       previousMillis = currentMillis;
 
-      if (sendDataHandle(DEVICE_ID, temperature, URL_TEMPERATURE))
-      {
-        blinkLed(PIN_LED_GREEN, 1, 200);
-      }
-      else
-      {
-        blinkLed(PIN_LED_RED, 2, 150);
-      }
-
-      if (sendDataHandle(DEVICE_ID, humidity, URL_HUMIDITY))
-      {
-        blinkLed(PIN_LED_GREEN, 1, 200);
-      }
-      else
-      {
-        blinkLed(PIN_LED_RED, 2, 150);
-      }
+      sendAndIndicate(DEVICE_ID, temperature, URL_TEMPERATURE);
+      sendAndIndicate(DEVICE_ID, humidity, URL_HUMIDITY);
 
       // Keep the standby Red LED ON while sensor readings are healthy
       digitalWrite(PIN_LED_RED, HIGH);
